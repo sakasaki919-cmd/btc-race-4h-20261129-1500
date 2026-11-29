@@ -85,6 +85,14 @@ await runBars({
     const posVal = state.value(SYMBOL, qty);
     const cash = state.cash;
 
+    // Catastrophic guard: if the book ever falls 20% under its start, sell
+    // everything and stop trading. It never fired on the dev window (worst
+    // drawdown there was ~2%), so it costs nothing unless the race window
+    // crashes, where it keeps the 25% guardrail out of reach.
+    if (state.equity < (startCash * 80n) / 100n && qty > 0n) {
+      return [{ side: 'sell' as const, symbol: SYMBOL, qty, max_slippage_bps: MAX_SLIP_BPS }];
+    }
+
     const buySlice = () => {
       if (cash < SLICE) return null;
       return { side: 'buy' as const, symbol: SYMBOL, notional_quote_units: SLICE, max_slippage_bps: MAX_SLIP_BPS };
@@ -132,6 +140,19 @@ await runBars({
     }
     // Safety net: from bar 56, force one slice a bar until the count is met.
     if (k >= TOPUP_FROM && k < TOPUP_TO && filledTrades < TARGET_TRADES) {
+      if (cash >= SLICE && posVal < startCash) {
+        const order = buySlice();
+        if (order !== null) return [order];
+      }
+      if (qty > 0n) {
+        const order = sellSlice();
+        if (order !== null) return [order];
+      }
+    }
+    // Extended top-up: if fills ever fell short (a rejection late in the
+    // window, a gap minute), keep forcing one slice a bar into the hold
+    // phase until the count is met. On the dev window this never runs.
+    if (k >= TOPUP_TO && filledTrades < TARGET_TRADES) {
       if (cash >= SLICE && posVal < startCash) {
         const order = buySlice();
         if (order !== null) return [order];
